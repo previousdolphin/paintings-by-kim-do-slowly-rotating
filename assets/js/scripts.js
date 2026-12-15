@@ -1,190 +1,349 @@
 /* ============================================================
    KIM — CIRCLES
-   Interactive motion controller for drifting, rotating circles
-   with pointer parallax and keyboard controls.
+   WebGL (three.js) circle field: ambient drift + rotation,
+   plus a spring-damped drag-and-fling interaction, driven by
+   pointer and keyboard. Degrades to a static CSS fallback if
+   three.js is unavailable or fails to initialize.
    ============================================================ */
 
-(function() {
+(function () {
   'use strict';
 
+  if (typeof THREE === 'undefined') {
+    // three.js failed to load from the CDN — the static fallback
+    // circle field in the HTML/CSS already stands on its own.
+    return;
+  }
+
   const stage = document.getElementById('stage');
-  const circleField = document.getElementById('circleField');
-  const toggleMotionBtn = document.getElementById('toggleMotion');
-  const toggleSoundBtn = document.getElementById('toggleSound');
+  const canvas = document.getElementById('webglCanvas');
+  const fallbackField = document.getElementById('circleField');
+  const proxyContainer = document.getElementById('circleProxies');
 
-  // Circle definitions with rotation speeds and drift paths
-  const circleData = [
-    { el: document.querySelector('.circle--a'), rotationSpeed: 0.8, driftIndex: 0 },
-    { el: document.querySelector('.circle--b'), rotationSpeed: -0.65, driftIndex: 1 },
-    { el: document.querySelector('.circle--c'), rotationSpeed: 0.75, driftIndex: 2 },
-    { el: document.querySelector('.circle--d'), rotationSpeed: -0.9, driftIndex: 3 }
-  ];
+  if (!stage || !canvas || !fallbackField || !proxyContainer) return;
 
-  let isMotionRunning = true;
-  let isSoundEnabled = false;
-  let audioContext = null;
-  let oscillators = [];
-  let gains = [];
+  const prefersReduced = window.matchMedia &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  let mouseX = 0.5;
-  let mouseY = 0.5;
-  let parallaxStrength = 15;
+  try {
+    // ---- Renderer / scene / camera -----------------------------------
+    const renderer = new THREE.WebGLRenderer({
+      canvas: canvas,
+      antialias: true,
+      alpha: true,
+      powerPreference: 'low-power'
+    });
+    renderer.setClearColor(0x000000, 0);
+    if (THREE.sRGBEncoding) renderer.outputEncoding = THREE.sRGBEncoding;
 
-  let animationId = null;
-  let startTime = performance.now();
+    const scene = new THREE.Scene();
 
-  // ---- Interaction: Toggle Motion ----
-  toggleMotionBtn.addEventListener('click', () => {
-    isMotionRunning = !isMotionRunning;
-    toggleMotionBtn.setAttribute('aria-pressed', String(isMotionRunning));
-  });
+    let width = window.innerWidth;
+    let height = window.innerHeight;
+    let minDim = Math.min(width, height);
 
-  // ---- Interaction: Toggle Sound (lazy init on gesture) ----
-  toggleSoundBtn.addEventListener('click', () => {
-    if (!isSoundEnabled) {
-      initAudio();
-      startAmbientDrone();
-      isSoundEnabled = true;
-    } else {
-      stopAmbientDrone();
-      isSoundEnabled = false;
+    // Pixel-space orthographic camera: world X/Y map 1:1 to CSS pixels,
+    // with Y measured upward from the bottom of the viewport.
+    const camera = new THREE.OrthographicCamera(0, width, height, 0, -1000, 1000);
+    camera.position.set(0, 0, 100);
+
+    function applySize() {
+      width = window.innerWidth;
+      height = window.innerHeight;
+      minDim = Math.min(width, height);
+      camera.left = 0;
+      camera.right = width;
+      camera.top = height;
+      camera.bottom = 0;
+      camera.updateProjectionMatrix();
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(width, height, false);
     }
-    toggleSoundBtn.setAttribute('aria-pressed', String(isSoundEnabled));
-  });
+    applySize();
 
-  // ---- Keyboard: Space = pause, M = sound ----
-  document.addEventListener('keydown', (e) => {
-    if (e.code === 'Space' && e.target === document.body) {
+    // ---- Textures ------------------------------------------------------
+    const loader = new THREE.TextureLoader();
+    loader.crossOrigin = 'anonymous';
+
+    const texA = loader.load(
+      'https://pub-b8be2d42a56f45ea932b63dd513a009c.r2.dev/u/5d6qfpzfwi1xz0b/4f5aebfc8956eda1-IMG_9325.png'
+    );
+    const texB = loader.load(
+      'https://pub-b8be2d42a56f45ea932b63dd513a009c.r2.dev/u/5d6qfpzfwi1xz0b/a76236d94aee594d-IMG_9325.png'
+    );
+    [texA, texB].forEach((t) => {
+      t.wrapS = THREE.ClampToEdgeWrapping;
+      t.wrapT = THREE.ClampToEdgeWrapping;
+      if (THREE.sRGBEncoding) t.encoding = THREE.sRGBEncoding;
+    });
+
+    // ---- Circle configuration: clustered near the screen's center -----
+    const motionScale = prefersReduced ? 0.3 : 1;
+    const rotScale = prefersReduced ? 0.25 : 1;
+
+    const configs = [
+      {
+        label: 'one', texture: texA, z: 4,
+        homeXFrac: 0.46, homeYFrac: 0.49, sizeFrac: 0.40,
+        ampXFrac: 0.045 * motionScale, ampYFrac: 0.035 * motionScale,
+        freq: 0.18, phase: 0.0, rotSpeed: 0.10 * rotScale, tiltDeg: -4,
+        repeat: [0.62, 0.62], offset: [0.18, 0.22]
+      },
+      {
+        label: 'two', texture: texB, z: 3,
+        homeXFrac: 0.58, homeYFrac: 0.56, sizeFrac: 0.33,
+        ampXFrac: 0.05 * motionScale, ampYFrac: 0.04 * motionScale,
+        freq: 0.22, phase: 1.6, rotSpeed: -0.14 * rotScale, tiltDeg: 9,
+        repeat: [0.46, 0.46], offset: [0.4, 0.34]
+      },
+      {
+        label: 'three', texture: texA, z: 2,
+        homeXFrac: 0.42, homeYFrac: 0.37, sizeFrac: 0.27,
+        ampXFrac: 0.04 * motionScale, ampYFrac: 0.05 * motionScale,
+        freq: 0.16, phase: 3.1, rotSpeed: 0.17 * rotScale, tiltDeg: -11,
+        repeat: [0.5, 0.5], offset: [0.26, 0.46]
+      },
+      {
+        label: 'four', texture: texB, z: 1,
+        homeXFrac: 0.60, homeYFrac: 0.40, sizeFrac: 0.21,
+        ampXFrac: 0.055 * motionScale, ampYFrac: 0.045 * motionScale,
+        freq: 0.25, phase: 4.6, rotSpeed: -0.2 * rotScale, tiltDeg: 15,
+        repeat: [0.4, 0.4], offset: [0.48, 0.18]
+      }
+    ];
+
+    const geometry = new THREE.CircleGeometry(1, 64);
+
+    const states = configs.map((cfg) => {
+      const material = new THREE.MeshBasicMaterial({ map: cfg.texture });
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.position.z = cfg.z;
+      scene.add(mesh);
+
+      cfg.texture.repeat.set(cfg.repeat[0], cfg.repeat[1]);
+      cfg.texture.offset.set(cfg.offset[0], cfg.offset[1]);
+
+      return {
+        cfg: cfg,
+        mesh: mesh,
+        radius: cfg.sizeFrac * minDim * 0.5,
+        currentScale: cfg.sizeFrac * minDim * 0.5,
+        tiltRad: (cfg.tiltDeg * Math.PI) / 180,
+        offsetX: 0, offsetY: 0,
+        velX: 0, velY: 0,
+        ambX: 0, ambY: 0,
+        dragging: false,
+        pointerId: null,
+        hovered: false,
+        lastPX: 0, lastPY: 0, lastT: 0,
+        proxyEl: null
+      };
+    });
+
+    // ---- Keyboard-accessible proxy buttons ------------------------------
+    states.forEach((s) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'circle-proxy';
+      btn.setAttribute(
+        'aria-label',
+        'Painting circle ' + s.cfg.label + ' — press Enter to flick it, or use the arrow keys to nudge it.'
+      );
+      proxyContainer.appendChild(btn);
+      s.proxyEl = btn;
+
+      btn.addEventListener('click', () => {
+        applyImpulse(s, (Math.random() - 0.5) * 600, (Math.random() - 0.5) * 600);
+      });
+
+      btn.addEventListener('keydown', (e) => {
+        const step = 260;
+        let handled = true;
+        switch (e.key) {
+          case 'ArrowUp': applyImpulse(s, 0, step); break;
+          case 'ArrowDown': applyImpulse(s, 0, -step); break;
+          case 'ArrowLeft': applyImpulse(s, -step, 0); break;
+          case 'ArrowRight': applyImpulse(s, step, 0); break;
+          default: handled = false;
+        }
+        if (handled) e.preventDefault();
+      });
+    });
+
+    function applyImpulse(state, vx, vy) {
+      state.velX += vx;
+      state.velY += vy;
+    }
+
+    // ---- Spring-damper constants ----------------------------------------
+    const SPRING_K = prefersReduced ? 45 : 70;
+    const SPRING_C = prefersReduced ? 28 : 12;
+    const MAX_RELEASE_SPEED = prefersReduced ? 600 : 1400;
+
+    // ---- Pointer interaction ---------------------------------------------
+    let activeDrag = null;
+    let topZ = 10;
+
+    function worldFromEvent(e) {
+      const rect = canvas.getBoundingClientRect();
+      return {
+        x: e.clientX - rect.left,
+        y: height - (e.clientY - rect.top)
+      };
+    }
+
+    function findCircleAt(x, y) {
+      let best = null;
+      states.forEach((s) => {
+        const dx = x - s.mesh.position.x;
+        const dy = y - s.mesh.position.y;
+        const dist = Math.hypot(dx, dy);
+        const hitR = Math.max(s.radius, 22);
+        if (dist <= hitR) {
+          if (!best || s.mesh.position.z > best.mesh.position.z) best = s;
+        }
+      });
+      return best;
+    }
+
+    function onPointerDown(e) {
+      const w = worldFromEvent(e);
+      const hit = findCircleAt(w.x, w.y);
+      if (!hit) return;
+      hit.dragging = true;
+      hit.pointerId = e.pointerId;
+      hit.mesh.position.z = ++topZ;
+      hit.lastT = performance.now();
+      hit.velX = 0;
+      hit.velY = 0;
+      activeDrag = hit;
+      try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+      canvas.classList.add('is-dragging');
       e.preventDefault();
-      isMotionRunning = !isMotionRunning;
-      toggleMotionBtn.setAttribute('aria-pressed', String(isMotionRunning));
     }
-    if (e.key?.toLowerCase() === 'm') {
-      if (!isSoundEnabled) {
-        initAudio();
-        startAmbientDrone();
-        isSoundEnabled = true;
+
+    function onPointerMove(e) {
+      const w = worldFromEvent(e);
+      if (activeDrag && activeDrag.pointerId === e.pointerId) {
+        const nowT = performance.now();
+        const dt = Math.max((nowT - activeDrag.lastT) / 1000, 0.001);
+        const newOffX = w.x - activeDrag.ambX;
+        const newOffY = w.y - activeDrag.ambY;
+        activeDrag.velX = (newOffX - activeDrag.offsetX) / dt;
+        activeDrag.velY = (newOffY - activeDrag.offsetY) / dt;
+        activeDrag.offsetX = newOffX;
+        activeDrag.offsetY = newOffY;
+        activeDrag.lastT = nowT;
       } else {
-        stopAmbientDrone();
-        isSoundEnabled = false;
+        const hit = findCircleAt(w.x, w.y);
+        states.forEach((s) => { s.hovered = false; });
+        if (hit) hit.hovered = true;
+        canvas.classList.toggle('is-hover', !!hit);
       }
-      toggleSoundBtn.setAttribute('aria-pressed', String(isSoundEnabled));
     }
-  });
 
-  // ---- Pointer Parallax ----
-  document.addEventListener('mousemove', (e) => {
-    mouseX = e.clientX / window.innerWidth;
-    mouseY = e.clientY / window.innerHeight;
-  });
-
-  document.addEventListener('touchmove', (e) => {
-    if (e.touches.length > 0) {
-      mouseX = e.touches[0].clientX / window.innerWidth;
-      mouseY = e.touches[0].clientY / window.innerHeight;
+    function endDrag(e) {
+      if (activeDrag && activeDrag.pointerId === e.pointerId) {
+        activeDrag.dragging = false;
+        const vmag = Math.hypot(activeDrag.velX, activeDrag.velY);
+        if (vmag > MAX_RELEASE_SPEED) {
+          const sc = MAX_RELEASE_SPEED / vmag;
+          activeDrag.velX *= sc;
+          activeDrag.velY *= sc;
+        }
+        try { canvas.releasePointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+        canvas.classList.remove('is-dragging');
+        activeDrag = null;
+      }
     }
-  }, { passive: true });
 
-  // ---- Audio: Ambient Drone ----
-  function initAudio() {
-    if (audioContext) return;
-    audioContext = new (window.AudioContext || window.webkitAudioContext)();
-  }
-
-  function startAmbientDrone() {
-    if (!audioContext) return;
-
-    // Three drones at different frequencies to create a subtle harmonic bed
-    const dronePitches = [110, 165, 220]; // A2, E3, A3
-    const masterGain = audioContext.createGain();
-    masterGain.gain.value = 0.08;
-    masterGain.connect(audioContext.destination);
-
-    dronePitches.forEach((freq) => {
-      const osc = audioContext.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.value = freq;
-
-      const gain = audioContext.createGain();
-      gain.gain.value = 0.3;
-      gain.connect(masterGain);
-
-      osc.connect(gain);
-      osc.start();
-
-      oscillators.push(osc);
-      gains.push(gain);
+    canvas.addEventListener('pointerdown', onPointerDown);
+    canvas.addEventListener('pointermove', onPointerMove);
+    canvas.addEventListener('pointerup', endDrag);
+    canvas.addEventListener('pointercancel', endDrag);
+    canvas.addEventListener('pointerleave', (e) => {
+      if (!activeDrag) canvas.classList.remove('is-hover');
     });
-  }
 
-  function stopAmbientDrone() {
-    oscillators.forEach((osc) => {
-      try {
-        osc.stop();
-      } catch (e) {
-        // Already stopped or context closed
+    // ---- Resize -----------------------------------------------------------
+    function onResize() {
+      applySize();
+      states.forEach((s) => {
+        s.radius = s.cfg.sizeFrac * minDim * 0.5;
+      });
+    }
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+
+    // ---- Animation loop -----------------------------------------------------
+    let rafId = null;
+    let elapsed = 0;
+    let lastTime = performance.now() / 1000;
+
+    function tick(nowMs) {
+      rafId = requestAnimationFrame(tick);
+      const now = nowMs / 1000;
+      let dt = now - lastTime;
+      lastTime = now;
+      dt = Math.min(dt, 0.05);
+      elapsed += dt;
+
+      states.forEach((s) => {
+        const ambX = s.cfg.homeXFrac * width + Math.sin(elapsed * s.cfg.freq + s.cfg.phase) * s.cfg.ampXFrac * minDim * 2;
+        const ambY = s.cfg.homeYFrac * height + Math.cos(elapsed * s.cfg.freq * 0.85 + s.cfg.phase) * s.cfg.ampYFrac * minDim * 2;
+        s.ambX = ambX;
+        s.ambY = ambY;
+
+        if (!s.dragging) {
+          const ax = -SPRING_K * s.offsetX - SPRING_C * s.velX;
+          const ay = -SPRING_K * s.offsetY - SPRING_C * s.velY;
+          s.velX += ax * dt;
+          s.velY += ay * dt;
+          s.offsetX += s.velX * dt;
+          s.offsetY += s.velY * dt;
+        }
+
+        const px = ambX + s.offsetX;
+        const py = ambY + s.offsetY;
+        s.mesh.position.x = px;
+        s.mesh.position.y = py;
+        s.mesh.rotation.z = s.tiltRad + elapsed * s.cfg.rotSpeed;
+
+        const targetScale = s.radius * ((s.hovered || s.dragging) ? 1.06 : 1);
+        s.currentScale += (targetScale - s.currentScale) * Math.min(1, dt * 8);
+        s.mesh.scale.set(s.currentScale, s.currentScale, 1);
+
+        const hitSize = Math.max(s.radius * 2, 44);
+        s.proxyEl.style.left = (px - hitSize / 2) + 'px';
+        s.proxyEl.style.top = (height - py - hitSize / 2) + 'px';
+        s.proxyEl.style.width = hitSize + 'px';
+        s.proxyEl.style.height = hitSize + 'px';
+      });
+
+      renderer.render(scene, camera);
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        if (rafId !== null) cancelAnimationFrame(rafId);
+        rafId = null;
+      } else if (rafId === null) {
+        lastTime = performance.now() / 1000;
+        rafId = requestAnimationFrame(tick);
       }
     });
-    oscillators = [];
-    gains = [];
+
+    // Everything initialized without throwing — swap fallback for canvas.
+    fallbackField.setAttribute('hidden', '');
+    canvas.hidden = false;
+    canvas.removeAttribute('aria-hidden');
+
+    rafId = requestAnimationFrame(tick);
+
+  } catch (err) {
+    // If anything above failed, make sure the static fallback is showing
+    // and the (possibly half-built) canvas stays out of the way.
+    fallbackField.removeAttribute('hidden');
+    canvas.hidden = true;
   }
-
-  // ---- Pause on hidden, resume on return ----
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) {
-      if (isSoundEnabled) {
-        stopAmbientDrone();
-      }
-      cancelAnimationFrame(animationId);
-    } else {
-      if (isSoundEnabled) {
-        startAmbientDrone();
-      }
-      startAnimation();
-    }
-  });
-
-  // ---- Animation Loop ----
-  function startAnimation() {
-    function update(now) {
-      const elapsed = (now - startTime) / 1000;
-
-      if (isMotionRunning) {
-        circleData.forEach((data) => {
-          const circle = data.el;
-          if (!circle) return;
-
-          // Rotation
-          const rotation = elapsed * data.rotationSpeed * 60;
-
-          // Drift path: each circle follows its own sine wave at different phases
-          const phase = data.driftIndex * Math.PI / 2;
-          const drift = Math.sin(elapsed * 0.5 + phase) * 8;
-
-          // Parallax offset based on mouse position (normalized -1 to 1)
-          const parallaxX = (mouseX - 0.5) * parallaxStrength;
-          const parallaxY = (mouseY - 0.5) * parallaxStrength;
-
-          circle.style.transform = `translate(${parallaxX}px, ${parallaxY}px) translate(var(--tx, 0), var(--ty, 0)) rotate(${rotation}deg)`;
-        });
-      }
-
-      animationId = requestAnimationFrame(update);
-    }
-
-    animationId = requestAnimationFrame(update);
-  }
-
-  // ---- Start ----
-  startAnimation();
-
-  // ---- Cleanup on unload ----
-  window.addEventListener('beforeunload', () => {
-    if (isSoundEnabled) {
-      stopAmbientDrone();
-    }
-    if (audioContext && audioContext.state !== 'closed') {
-      audioContext.close();
-    }
-  });
 })();
