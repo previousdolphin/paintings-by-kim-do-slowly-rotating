@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kim — Circles</title>
+<meta name="description" content="Circular paintings by Kim, cropped close and drifting slowly, rotating at their own speeds, filling the screen in a mesmerizing arrangement.">
+<meta name="theme-color" content="#140f0c">
+<link rel="stylesheet" href="assets/css/styles.css">
+</head>
+<body>
+
+<!-- STAGE START -->
+<main class="stage" id="stage" aria-label="Kim — Circles, a slowly rotating arrangement of circular paintings">
+
+  <h1 class="sr-only">Kim — Circles: circular paintings by Kim, cropped close and drifting at varying speeds, rotating and responding to your pointer.</h1>
+
+  <div class="circle-field" id="circleField">
+
+    <figure class="circle circle--a" data-circle="a">
+      <img src="https://pub-b8be2d42a56f45ea932b63dd513a009c.r2.dev/u/5d6qfpzfwi1xz0b/4f5aebfc8956eda1-IMG_9325.png"
+           alt="Close crop of a circular painting by Kim, warm tones filling the frame">
+    </figure>
+
+    <figure class="circle circle--b" data-circle="b">
+      <img src="https://pub-b8be2d42a56f45ea932b63dd513a009c.r2.dev/u/5d6qfpzfwi1xz0b/a76236d94aee594d-IMG_9325.png"
+           alt="A different close crop of the same circular painting by Kim">
+    </figure>
+
+    <figure class="circle circle--c" data-circle="c">
+      <img src="https://pub-b8be2d42a56f45ea932b63dd513a009c.r2.dev/u/5d6qfpzfwi1xz0b/4f5aebfc8956eda1-IMG_9325.png"
+           alt="A third, tighter crop of the circular painting by Kim">
+    </figure>
+
+    <figure class="circle circle--d" data-circle="d">
+      <img src="https://pub-b8be2d42a56f45ea932b63dd513a009c.r2.dev/u/5d6qfpzfwi1xz0b/a76236d94aee594d-IMG_9325.png"
+           alt="A fourth circle that occasionally fades into view, another crop of the painting">
+    </figure>
+
+  </div>
+  <!-- STAGE END -->
+
+  <!-- CONTROLS START -->
+  <aside class="controls" aria-label="Playback and sound controls">
+    <button type="button" id="toggleMotion" aria-pressed="true">
+      <span class="btn-icon" aria-hidden="true">❚❚</span><span class="btn-label">Pause</span>
+    </button>
+    <button type="button" id="toggleSound" aria-pressed="false">
+      <span class="btn-icon" aria-hidden="true">♪</span><span class="btn-label">Sound</span>
+    </button>
+  </aside>
+  <!-- CONTROLS END -->
+
+</main>
+<!-- STAGE END (main) -->
+
+<footer class="credit-footer">
+  <p class="yvow-credit">Built with help from <a href="https://yourveryownweb.site" rel="noopener">YourVeryOwnWeb.site</a></p>
+</footer>
+
+<script src="assets/js/scripts.js"></script>
+</body>
+</html>
